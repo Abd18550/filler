@@ -1,0 +1,185 @@
+use std::io::{self, BufRead, Write};
+use std::collections::VecDeque;
+
+fn main() {
+    let stdin = io::stdin();
+    let mut lines = stdin.lock().lines();
+
+    let mut player_symbol = '@';
+
+    while let Some(Ok(line)) = lines.next() {
+        if line.starts_with("$$$ exec") {
+            player_symbol = if line.contains("p1") { '@' } else { '$' };
+            continue;
+        }
+
+        if line.starts_with("Anfield") {
+            let mut dims = line
+                .split_whitespace()
+                .skip(1)
+                .map(|s| s.trim_end_matches(':').parse::<usize>().unwrap());
+
+            let _width = dims.next().unwrap();
+            let height = dims.next().unwrap();
+
+            lines.next(); // skip header line
+            let mut map = Vec::with_capacity(height);
+            for _ in 0..height {
+                if let Some(Ok(row)) = lines.next() {
+                    map.push(row[4..].to_string());
+                }
+            }
+
+            let piece_header = match lines.next() {
+                Some(Ok(line)) => line,
+                _ => break,
+            };
+
+            let mut piece_dims = piece_header
+                .split_whitespace()
+                .skip(1)
+                .map(|s| s.trim_end_matches(':').parse::<usize>().unwrap());
+
+            let _piece_w = piece_dims.next().unwrap();
+            let piece_h = piece_dims.next().unwrap();
+
+            let mut piece = Vec::with_capacity(piece_h);
+            for _ in 0..piece_h {
+                if let Some(Ok(line)) = lines.next() {
+                    piece.push(line);
+                }
+            }
+
+            let (y, x) = find_best_move(&map, &piece, player_symbol);
+            println!("{} {}", y, x);
+            io::stdout().flush().unwrap();
+        }
+    }
+}
+
+fn find_best_move(map: &[String], piece: &[String], player: char) -> (usize, usize) {
+    let mut best = None;
+    let mut min_score = usize::MAX;
+
+    let mut filled = Vec::new();
+    for y in 0..piece.len() {
+        for x in 0..piece[y].len() {
+            if piece[y].as_bytes()[x] == b'O' {
+                filled.push((y, x));
+            }
+        }
+    }
+
+    let enemy = if player == '@' { '$' } else { '@' };
+    let heatmap = build_enemy_heatmap(map, enemy);
+
+    for map_y in 0..map.len() {
+        for map_x in 0..map[0].len() {
+            for &(py, px) in &filled {
+                 if map_y < py || map_x < px {
+                continue; // skip invalid placements to avoid underflow
+            }
+                if is_valid_placement(map, &filled, map_x, map_y, px, py, player) {
+                    let score = score_placement(map, &filled, map_x, map_y, px, py, &heatmap);
+                    if score < min_score {
+                        min_score = score;
+                        best = Some((map_x - px, map_y - py));
+                    }
+                }
+            }
+        }
+    }
+
+    best.unwrap_or((0, 0))
+}
+
+fn is_valid_placement(
+    map: &[String],
+    filled: &[(usize, usize)],
+    map_x: usize,
+    map_y: usize,
+    piece_x: usize,
+    piece_y: usize,
+    player: char,
+) -> bool {
+    let mut overlap = 0;
+    let (main_char, last_move_char) = match player {
+        '@' => ('@', 'a'),
+        '$' => ('$', 's'),
+        _ => panic!("Unknown player"),
+    };
+
+    for &(dy, dx) in filled {
+        let y = map_y + dy - piece_y;
+        let x = map_x + dx - piece_x;
+
+        if y >= map.len() || x >= map[0].len() {
+            return false;
+        }
+
+        let cell = map[y].as_bytes()[x];
+        if cell == main_char as u8 || cell == last_move_char as u8 {
+            overlap += 1;
+        } else if cell != b'.' {
+            return false;
+        }
+    }
+
+    overlap == 1
+}
+
+fn build_enemy_heatmap(map: &[String], enemy_char: char) -> Vec<Vec<usize>> {
+    let height = map.len();
+    let width = map[0].len();
+    let mut heatmap = vec![vec![usize::MAX; width]; height];
+    let mut queue = VecDeque::new();
+
+    for y in 0..height {
+        for x in 0..width {
+            let cell = map[y].as_bytes()[x] as char;
+            if cell == enemy_char || cell == enemy_char.to_ascii_lowercase() {
+                heatmap[y][x] = 0;
+                queue.push_back((y, x));
+            }
+        }
+    }
+
+    while let Some((y, x)) = queue.pop_front() {
+        let cur_dist = heatmap[y][x];
+        for (dy, dx) in [(-1, 0), (1, 0), (0, -1), (0, 1)] {
+            let ny = y as isize + dy;
+            let nx = x as isize + dx;
+            if ny >= 0 && ny < height as isize && nx >= 0 && nx < width as isize {
+                let (ny, nx) = (ny as usize, nx as usize);
+                if heatmap[ny][nx] > cur_dist + 1 {
+                    heatmap[ny][nx] = cur_dist + 1;
+                    queue.push_back((ny, nx));
+                }
+            }
+        }
+    }
+
+    heatmap
+}
+
+fn score_placement(
+    _map: &[String],
+    filled: &[(usize, usize)],
+    map_x: usize,
+    map_y: usize,
+    piece_x: usize,
+    piece_y: usize,
+    heatmap: &[Vec<usize>],
+) -> usize {
+    let mut score = 0;
+
+    for &(dy, dx) in filled {
+        let y = map_y + dy - piece_y;
+        let x = map_x + dx - piece_x;
+        if y < heatmap.len() && x < heatmap[0].len() {
+            score += heatmap[y][x];
+        }
+    }
+
+    score
+}
