@@ -1,0 +1,178 @@
+// === FILE: visualizer.rs ===
+// SDL2 Visualizer for Filler Game with Grid Lines and Auto-Sized Window
+
+use sdl2::pixels::Color;
+use sdl2::rect::Rect;
+use sdl2::event::Event;
+use std::fs::File;
+use std::io::{BufRead, BufReader};
+use std::time::Duration;
+use sdl2::ttf::{Font, Sdl2TtfContext};
+
+const FILE_PATH: &str = "../../../output.txt";
+
+#[derive(Clone)]
+struct Frame {
+    board: Vec<String>,
+    score1: u32,
+    score2: u32,
+}
+
+fn parse_all_frames(path: &str) -> Vec<Frame> {
+    let file = File::open(path).expect("Failed to open output.txt");
+    let reader = BufReader::new(file);
+    let lines: Vec<String> = reader.lines().filter_map(Result::ok).collect();
+
+    let mut frames = Vec::new();
+    let mut i = 0;
+    while i < lines.len() {
+        if lines[i].starts_with("Anfield") {
+            let parts: Vec<&str> = lines[i].split_whitespace().collect();
+            let height: usize = parts[2].trim_end_matches(':').parse().unwrap();
+
+            let mut board = Vec::new();
+            i += 2; // skip header and column indices
+
+            for _ in 0..height {
+                if i < lines.len() {
+                    let line = &lines[i];
+                    if line.len() >= 4 {
+                        board.push(line[4..].to_string());
+                    }
+                    i += 1;
+                }
+            }
+
+            let mut score1 = 0;
+            let mut score2 = 0;
+            for row in &board {
+                for ch in row.chars() {
+                    match ch {
+                        '@' | 'a' => score1 += 1,
+                        '$' | 's' => score2 += 1,
+                        _ => {}
+                    }
+                }
+            }
+
+            frames.push(Frame { board, score1, score2 });
+        } else {
+            i += 1;
+        }
+    }
+
+    frames
+}
+
+fn draw_text(
+    canvas: &mut sdl2::render::Canvas<sdl2::video::Window>,
+    texture_creator: &sdl2::render::TextureCreator<sdl2::video::WindowContext>,
+    font: &Font,
+    text: &str,
+    x: i32,
+    y: i32,
+) {
+    let surface = font.render(text).blended(Color::WHITE).unwrap();
+    let texture = texture_creator.create_texture_from_surface(&surface).unwrap();
+    let target = Rect::new(x, y, surface.width(), surface.height());
+    canvas.copy(&texture, None, Some(target)).unwrap();
+}
+
+fn main() -> Result<(), String> {
+    let frames = parse_all_frames(FILE_PATH);
+    if frames.is_empty() {
+        return Err("No frames found.".into());
+    }
+
+    let sdl_context = sdl2::init()?;
+    let ttf_context = sdl2::ttf::init().map_err(|e| e.to_string())?;
+    let video = sdl_context.video()?;
+
+    let width = frames[0].board[0].len() as u32;
+    let height = frames[0].board.len() as u32;
+
+    // Auto-resize cell size based on board dimensions
+    let mut cell_size = 24;
+    if width > 80 || height > 80 {
+        cell_size = 6;
+    } else if width > 60 || height > 60 {
+        cell_size = 10;
+    } else if width > 40 || height > 40 {
+        cell_size = 16;
+    }
+
+    let window = video
+        .window("Filler Game Replay", width * cell_size, height * cell_size + 50)
+        .position_centered()
+        .build()
+        .map_err(|e| e.to_string())?;
+
+    let mut canvas = window.into_canvas().build().map_err(|e| e.to_string())?;
+    let texture_creator = canvas.texture_creator();
+    let font = ttf_context.load_font("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", 24).unwrap();
+
+    let mut events = sdl_context.event_pump()?;
+
+    'replay: for frame in &frames {
+        for event in events.poll_iter() {
+            if let Event::Quit {..} = event {
+                break 'replay;
+            }
+        }
+
+        canvas.set_draw_color(Color::RGB(20, 20, 20));
+        canvas.clear();
+
+        for (y, row) in frame.board.iter().enumerate() {
+            for (x, ch) in row.chars().enumerate() {
+                let rect = Rect::new((x as u32 * cell_size) as i32, (y as u32 * cell_size) as i32, cell_size, cell_size);
+                let color = match ch {
+                    '@' => Color::RGB(0, 255, 0),
+                    'a' => Color::RGB(0, 200, 100),
+                    '$' => Color::RGB(255, 0, 0),
+                    '.' => Color::RGB(60, 60, 60),
+                    _   => Color::RGB(120, 120, 120),
+                };
+                canvas.set_draw_color(color);
+                canvas.fill_rect(rect).ok();
+
+                canvas.set_draw_color(Color::RGB(40, 40, 40));
+                canvas.draw_rect(rect).ok();
+            }
+        }
+
+        draw_text(&mut canvas, &texture_creator, &font, &format!("Player1: {}", frame.score1), 10, (height * cell_size + 5) as i32);
+        draw_text(&mut canvas, &texture_creator, &font, &format!("Player2: {}", frame.score2), 250, (height * cell_size + 5) as i32);
+
+        canvas.present();
+        std::thread::sleep(Duration::from_secs(1));
+    }
+
+    // Final frame winner display (overlay window inside main window)
+    let final_frame = frames.last().unwrap();
+    let message = if final_frame.score1 > final_frame.score2 {
+        "Congratulations! You Win!"
+    } else if final_frame.score2 > final_frame.score1 {
+        "Game Over - Player 2 Wins!"
+    } else {
+        "It's a Draw!"
+    };
+
+    // Draw semi-transparent overlay box
+    let overlay_width = 400;
+    let overlay_height = 100;
+    let overlay_x = ((width * cell_size) / 2) as i32 - (overlay_width / 2);
+    let overlay_y = ((height * cell_size) / 2) as i32 - (overlay_height / 2);
+    let overlay_rect = Rect::new(overlay_x, overlay_y, overlay_width.try_into().unwrap(), overlay_height.try_into().unwrap());
+
+    canvas.set_draw_color(Color::RGB(0, 0, 0));
+    canvas.fill_rect(overlay_rect).ok();
+    canvas.set_draw_color(Color::RGB(255, 255, 255));
+    canvas.draw_rect(overlay_rect).ok();
+
+    draw_text(&mut canvas, &texture_creator, &font, message, overlay_x + 20, overlay_y + 35);
+    canvas.present();
+    std::thread::sleep(Duration::from_secs(1));
+
+    Ok(())
+}

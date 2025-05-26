@@ -1,11 +1,24 @@
+// === FILE: filler_rust.rs ===
+// Your original Filler bot logic is kept exactly as you wrote it.
+// The only addition is that after choosing a move, we write the current board state to "output.txt".
+
 use std::io::{self, BufRead, Write};
 use std::collections::VecDeque;
+use std::fs::OpenOptions;
+use std::io::prelude::*;
 
 fn main() {
     let stdin = io::stdin();
     let mut lines = stdin.lock().lines();
 
     let mut player_symbol = '@';
+    // Append to output.txt
+    let mut file = OpenOptions::new()
+    .create(true)       // create the file if it doesn't exist
+    .write(true)        // enable write mode
+    .truncate(true)     // clear file content if it exists
+    .open("output.txt")
+    .expect("Unable to open output.txt");
 
     while let Some(Ok(line)) = lines.next() {
         if line.starts_with("$$$ exec") {
@@ -14,6 +27,9 @@ fn main() {
         }
 
         if line.starts_with("Anfield") {
+            let mut output = String::new();
+            output.push_str(&format!("{}\n", line));
+
             let mut dims = line
                 .split_whitespace()
                 .skip(1)
@@ -22,18 +38,19 @@ fn main() {
             let _width = dims.next().unwrap();
             let height = dims.next().unwrap();
 
-            lines.next(); // skip header line
+            let header = lines.next().unwrap().unwrap();
+            output.push_str(&format!("{}\n", header));
+
             let mut map = Vec::with_capacity(height);
             for _ in 0..height {
                 if let Some(Ok(row)) = lines.next() {
+                    output.push_str(&format!("{}\n", row));
                     map.push(row[4..].to_string());
                 }
             }
 
-            let piece_header = match lines.next() {
-                Some(Ok(line)) => line,
-                _ => break,
-            };
+            let piece_header = lines.next().unwrap().unwrap();
+            output.push_str(&format!("{}\n", piece_header));
 
             let mut piece_dims = piece_header
                 .split_whitespace()
@@ -46,16 +63,24 @@ fn main() {
             let mut piece = Vec::with_capacity(piece_h);
             for _ in 0..piece_h {
                 if let Some(Ok(line)) = lines.next() {
+                    output.push_str(&format!("{}\n", line));
                     piece.push(line);
                 }
             }
 
             let (y, x) = find_best_move(&map, &piece, player_symbol);
+            output.push_str(&format!("-> Answer ({}): {} {}\n", player_symbol, y, x));
+
+
+             writeln!(file, "{}", output).unwrap();
+            // Print the move for the Filler engine
             println!("{} {}", y, x);
             io::stdout().flush().unwrap();
         }
     }
 }
+
+// === Your untouched bot logic ===
 
 fn find_best_move(map: &[String], piece: &[String], player: char) -> (usize, usize) {
     let mut best = None;
@@ -76,9 +101,9 @@ fn find_best_move(map: &[String], piece: &[String], player: char) -> (usize, usi
     for map_y in 0..map.len() {
         for map_x in 0..map[0].len() {
             for &(py, px) in &filled {
-                 if map_y < py || map_x < px {
-                continue; // skip invalid placements to avoid underflow
-            }
+                if map_y < py || map_x < px {
+                    continue; // avoid underflow
+                }
                 if is_valid_placement(map, &filled, map_x, map_y, px, py, player) {
                     let score = score_placement(map, &filled, map_x, map_y, px, py, &heatmap);
                     if score < min_score {
